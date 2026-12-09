@@ -2,9 +2,21 @@ import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
 import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
 import { domainFor } from '@/domain'
+import type { DomainActionContext } from '@/domain'
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
+
+const actionContext: DomainActionContext = { listRows, saveRows }
+
+// 合并动作/派生补丁：忽略 undefined，保证台账字段类型不变。
+function mergePatch(row: EntryRow, patch: Partial<EntryRow>): EntryRow {
+  const merged: EntryRow = { ...row }
+  for (const [field, value] of Object.entries(patch)) {
+    if (value !== undefined) merged[field] = value
+  }
+  return merged
+}
 
 export function moduleMeta(key: string): ModuleMeta {
   const meta = MODULE_BY_KEY.get(key)
@@ -25,8 +37,13 @@ export function filterRows(rows: EntryRow[], filters: Record<string, string>): E
 }
 
 export function listEntries(key: string, filters: Record<string, string> = {}): PageResult {
+  const domain = domainFor(key)
   const matched = filterRows(listRows(key), filters)
-  return { items: matched, total: matched.length, page: 1, size: matched.length }
+  // 派生字段（如交班提示）只在展示时计算，不写回台账。
+  const items = domain.deriveRow
+    ? matched.map((row) => mergePatch(row, domain.deriveRow?.(row, actionContext) ?? {}))
+    : matched
+  return { items, total: items.length, page: 1, size: items.length }
 }
 
 export function createEntry(key: string, values: Record<string, string>): ActionResult {
@@ -50,7 +67,8 @@ export function createEntry(key: string, values: Record<string, string>): Action
 
 export function runAction(key: string, id: number, action: string): ActionResult {
   const meta = moduleMeta(key)
-  const target = domainFor(key).actionTarget(action)
+  const domain = domainFor(key)
+  const target = domain.actionTarget(action)
   if (!target) {
     return { ok: false, message: `${meta.entity}没有登记「${action}」这个动作` }
   }
@@ -59,16 +77,15 @@ export function runAction(key: string, id: number, action: string): ActionResult
   if (index < 0) {
     return { ok: false, message: `没有找到编号为 ${id} 的${meta.entity}` }
   }
-  const hold = meta.hold
-  if (hold && action === hold.action) {
-    const link = rows[index][hold.match_field]
-    if (!link || listRows(hold.source).some(row => row[hold.match_field] === link && row.status === hold.source_status)) {
-      return { ok: false, message: hold.message }
-    }
+  // 模块级动作规则（如先上报后下达、覆盖区段核对）在 domain/<模块>.ts 里。
+  const blocked = domain.beforeAction?.(action, rows[index], actionContext)
+  if (blocked) {
+    return { ok: false, message: blocked }
   }
+  const patch = domain.actionPatch?.(action, rows[index], actionContext) ?? {}
   const lastStatus = meta.statuses[meta.statuses.length - 1]
   const updated: EntryRow = {
-    ...rows[index],
+    ...mergePatch(rows[index], patch),
     status: target,
     pending: target !== lastStatus && target !== '已确认',
     abnormal: NEGATIVE_ACTIONS.some((verb) => action.startsWith(verb)),
@@ -76,7 +93,10 @@ export function runAction(key: string, id: number, action: string): ActionResult
   const next = [...rows]
   next[index] = updated
   saveRows(key, next)
-  return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
+  domain.afterAction?.(action, updated, actionContext)
+  const fallback = `${meta.entity}已${action}，当前状态「${target}」`
+  const message = domain.resultMessage?.(action, updated, fallback, actionContext) ?? fallback
+  return { ok: true, message }
 }
 
 export function resetModule(key: string): PageResult {
@@ -97,7 +117,7 @@ export function exportEntries(
   const meta = moduleMeta(key)
   const header = ['id', ...meta.fields, 'status']
   const lines = [header.map(csvCell).join(',')]
-  for (const row of filterRows(listRows(key), filters)) {
+  for (const row of listEntries(key, filters).items) {
     lines.push([row.id, ...meta.fields.map((field) => row[field] ?? ''), row.status].map(csvCell).join(','))
   }
   return { filename: `${meta.key}.csv`, content: `\uFEFF${lines.join('\n')}` }

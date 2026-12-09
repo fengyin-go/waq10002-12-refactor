@@ -17,6 +17,31 @@ export function actionTarget(action: string): string | undefined {
   return ACTION_RULES[action]
 }
 
+// 桩号解析：支持 K12+500、12+500、12500 等写法，统一折算成米；无法识别返回 null。
+export function parseStake(text: unknown): number | null {
+  const raw = String(text ?? '').trim()
+  if (!raw) return null
+  const combined = /^[Kk]?\s*(\d+(?:\.\d+)?)\s*\+\s*(\d+(?:\.\d+)?)$/.exec(raw)
+  if (combined) return Number(combined[1]) * 1000 + Number(combined[2])
+  if (/^\d+(?:\.\d+)?$/.test(raw)) return Number(raw)
+  return null
+}
+
+// 区段是否覆盖某个桩号：起终点任一方向都算，无法解析的区段不参与覆盖判断。
+export function segmentCoversStake(row: EntryRow, stake: number): boolean {
+  const start = parseStake(row['起点桩号'])
+  const end = parseStake(row['终点桩号'])
+  if (start === null || end === null) return false
+  const low = Math.min(start, end)
+  const high = Math.max(start, end)
+  return stake >= low && stake <= high
+}
+
+// 覆盖指定桩号的已确认区段，按台账登记顺序返回。
+export function confirmedCoveringSegments(rows: EntryRow[], stake: number): EntryRow[] {
+  return rows.filter((row) => row.status === '已确认' && segmentCoversStake(row, stake))
+}
+
 export function domainSnapshot(rows: EntryRow[]) {
   return {
     module: MODULE,

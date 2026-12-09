@@ -17,7 +17,8 @@ export type ModuleMeta = {
   statuses: string[]
   actions: string[]
   actionTargets: Record<string, string>
-  hold?: { action: string; source: string; match_field: string; source_status: string; message: string } | null
+  /** 由系统或派生逻辑维护的字段，登记表单不开放填写。 */
+  derivedFields?: string[]
   metrics: string[]
 }
 
